@@ -14,31 +14,57 @@ jobs:
     steps:
       - name: Ping Supabase Auth & REST endpoints
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || vars.SUPABASE_ANON_KEY }}
         run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "ERROR: Add SUPABASE_URL and SUPABASE_ANON_KEY in GitHub Repo Settings -> Secrets and variables -> Actions."
+          RAW_URL="$(printf '%s' "$SUPABASE_URL" | tr -d '\r\n' | xargs)"
+          RAW_KEY="$(printf '%s' "$SUPABASE_ANON_KEY" | tr -d '\r\n' | xargs)"
+
+          if [ -z "$RAW_URL" ] && [ -z "$RAW_KEY" ]; then
+            echo "::error::Both SUPABASE_URL and SUPABASE_ANON_KEY are empty. Add them in Settings -> Secrets and variables -> Actions -> Repository secrets."
             exit 1
           fi
-          BASE_URL="${SUPABASE_URL%/}"
+          if [ -z "$RAW_URL" ]; then
+            echo "::error::SUPABASE_URL secret is empty. Add it in Settings -> Secrets and variables -> Actions -> Repository secrets."
+            exit 1
+          fi
+          if [ -z "$RAW_KEY" ]; then
+            echo "::error::SUPABASE_ANON_KEY secret is empty. Add it in Settings -> Secrets and variables -> Actions -> Repository secrets."
+            exit 1
+          fi
 
-          # 1. Auth health check (expects 200)
-          curl -fsS -o /dev/null -w "Auth health HTTP %{http_code}\n" \
+          # Ensure https:// prefix even if pasted without it
+          case "$RAW_URL" in
+            http://*|https://*) BASE_URL="${RAW_URL%/}" ;;
+            *) BASE_URL="https://${RAW_URL%/}" ;;
+          esac
+
+          AUTH_STATUS="$(curl -sS -o /dev/null -w "%{http_code}" \
             "${BASE_URL}/auth/v1/health" \
-            -H "apikey: ${SUPABASE_ANON_KEY}"
+            -H "apikey: ${RAW_KEY}")" || {
+              echo "::error::Auth ping request failed for ${BASE_URL}/auth/v1/health (check SUPABASE_URL)."
+              exit 1
+            }
+          echo "Auth health HTTP ${AUTH_STATUS}"
+          if [ "$AUTH_STATUS" != "200" ]; then
+            echo "::error::Auth health returned HTTP ${AUTH_STATUS} (expected 200). Check SUPABASE_URL (with https://) and SUPABASE_ANON_KEY (starts with sb_publishable_)."
+            exit 1
+          fi
 
-          # 2. Lightweight REST ping (401/403 is expected because anon access is locked down by RLS)
-          STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+          # 401/403 is expected on clothing_items because anon access is locked down by RLS
+          REST_STATUS="$(curl -sS -o /dev/null -w "%{http_code}" \
             "${BASE_URL}/rest/v1/clothing_items?select=id&limit=1" \
-            -H "apikey: ${SUPABASE_ANON_KEY}")
-          echo "REST ping HTTP ${STATUS}"
-          case "$STATUS" in
+            -H "apikey: ${RAW_KEY}")" || {
+              echo "::error::REST ping request failed."
+              exit 1
+            }
+          echo "REST ping HTTP ${REST_STATUS}"
+          case "$REST_STATUS" in
             200|401|403)
-              echo "Keep-alive ping completed."
+              echo "::notice::Keep-alive ping succeeded (Auth ${AUTH_STATUS}, REST ${REST_STATUS})."
               ;;
             *)
-              echo "Unexpected REST response: HTTP ${STATUS}"
+              echo "::error::Unexpected REST response: HTTP ${REST_STATUS}"
               exit 1
               ;;
           esac
