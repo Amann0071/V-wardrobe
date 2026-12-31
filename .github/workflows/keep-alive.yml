@@ -1,0 +1,44 @@
+name: Keep Supabase Awake
+
+on:
+  schedule:
+    # Runs every 4 days at 06:00 UTC (11:30 AM IST)
+    - cron: '0 6 */4 * *'
+  workflow_dispatch: # Allows manual one-click test from the Actions tab
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase Auth & REST endpoints
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "ERROR: Add SUPABASE_URL and SUPABASE_ANON_KEY in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          BASE_URL="${SUPABASE_URL%/}"
+
+          # 1. Auth health check (expects 200)
+          curl -fsS -o /dev/null -w "Auth health HTTP %{http_code}\n" \
+            "${BASE_URL}/auth/v1/health" \
+            -H "apikey: ${SUPABASE_ANON_KEY}"
+
+          # 2. Lightweight REST ping (401/403 is expected because anon access is locked down by RLS)
+          STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+            "${BASE_URL}/rest/v1/clothing_items?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}")
+          echo "REST ping HTTP ${STATUS}"
+          case "$STATUS" in
+            200|401|403)
+              echo "Keep-alive ping completed."
+              ;;
+            *)
+              echo "Unexpected REST response: HTTP ${STATUS}"
+              exit 1
+              ;;
+          esac
